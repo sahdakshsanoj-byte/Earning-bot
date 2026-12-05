@@ -129,6 +129,7 @@ try:
     tournaments_col               = db["tournaments"]
     tournament_registrations_col  = db["tournament_registrations"]
     tournament_winners_col        = db["tournament_winners"]
+    prize_payouts_col             = db["prize_payouts"]   # /payprize se diye gaye ₹ prizes ka record
     tournament_rounds_col         = db["tournament_rounds"]   # Rounds per tournament
     tournament_results_col        = db["tournament_results"]  # Per-round team results
 
@@ -1595,7 +1596,8 @@ def get_or_create_user(user_id: int, username: str, referrer_id=None) -> dict:
                 "user_id":                user_id,
                 "username":               username,
                 "coins":                  0,
-                "rupees":                 0.0,   # INR wallet balance
+                "rupees":                 0.0,   # Winnings wallet (UPI withdraw ho sakta hai)
+                "entry_wallet":           0.0,   # Entry wallet (sirf tournament fee; withdraw nahi)
                 "referred_by":            None,
                 "referral_count":         0,
                 "task_completions":       {},
@@ -1737,6 +1739,7 @@ def get_user_data_api(user_id: int):
             "streak_day":             user.get("streak_day", 0),
             "referred_by":            user.get("referred_by", ""),
             "rupees":                 round(float(user.get("rupees", 0.0)), 2),
+            "entry_wallet":           round(float(user.get("entry_wallet", 0.0) or 0.0), 2),
             "mining_level":           int(user.get("mining_level", 1)),
             "ads_today":              ads_today,
             "total_ads_today":        total_ads_today,
@@ -5414,6 +5417,16 @@ def _tournament_slots(t: dict) -> int:
     return int(t.get("max_slots", t.get("max_players", 0)) or 0)
 
 
+def _fee_label(t) -> str:
+    """Entry fee ka readable text: Free / ₹X / X 🪙 / ₹X + Y 🪙."""
+    c = int(t.get("entry_fee", 0) or 0)
+    r = round(float(t.get("entry_fee_rupees", 0) or 0), 2)
+    parts = []
+    if r > 0: parts.append(f"₹{r:g}")
+    if c > 0: parts.append(f"{c} 🪙")
+    return " + ".join(parts) if parts else "Free"
+
+
 def _format_tournament(t, include_registrations=True):
     """Tournament dict ko user-friendly format mein convert karo."""
     if not t:
@@ -5545,7 +5558,9 @@ def _tournament_register_impl():
     if is_rate_limited(f"tourney_reg_{user_id}", 15):
         return jsonify({"status": "error", "message": "Please wait before retrying."}), 429
 
-    fee_deducted = 0   # entry fee jo kat chuki hai — kisi bhi failure par wapas karni hai
+    fee_deducted = 0   # entry fee (coins) jo kat chuki hai — kisi bhi failure par wapas karni hai
+    fee_deducted_r = 0.0   # entry fee (rupees) jo kat chuki hai
+    fee_wallet = "entry_wallet"   # kis wallet se kati: entry_wallet (default) ya rupees (winnings)
     try:
         user = users_col.find_one({"user_id": user_id}, {"blocked": 1, "username": 1, "_id": 0})
         if not user:
@@ -5642,26 +5657,46 @@ def _tournament_register_impl():
                 "entry_fee_paid":    0,
             }
 
-        # ── Entry fee: check balance and deduct atomically ──
-        entry_fee = int(t.get("entry_fee", 0) or 0)
-        if entry_fee > 0:
-            deduct_result = users_col.find_one_and_update(
-                {"user_id": user_id, "coins": {"$gte": entry_fee}},
-                {"$inc": {"coins": -entry_fee}},
-                return_document=True,
-            )
+        # ── Entry fee: coins / rupees / dono — ek hi atomic update me deduct ──
+        # Formats: Free (dono 0) | Only Rupees | Rupees + Coins | Only Coins
+        entry_fee   = int(t.get("entry_fee", 0) or 0)
+        entry_fee_r = round(float(t.get("entry_fee_rupees", 0) or 0), 2)
+        # User chune: "entry" (Entry Wallet, default) ya "winnings" (Winnings Wallet = rupees field)
+        fee_wallet  = "rupees" if str(data.get("pay_from", "entry")).lower() == "winnings" else "entry_wallet"
+        wallet_name = "Winnings Wallet" if fee_wallet == "rupees" else "Entry Wallet"
+        if entry_fee > 0 or entry_fee_r > 0:
+            cond = {"user_id": user_id, "blocked": {"$ne": True}}
+            inc  = {}
+            if entry_fee > 0:
+                cond["coins"] = {"$gte": entry_fee}
+                inc["coins"]  = -entry_fee
+            if entry_fee_r > 0:
+                cond[fee_wallet] = {"$gte": entry_fee_r}
+                inc[fee_wallet]  = -entry_fee_r
+            # Ek hi document par ek update = coins aur rupees dono saath katenge ya dono nahi
+            deduct_result = users_col.find_one_and_update(cond, {"$inc": inc}, return_document=True)
             if not deduct_result:
-                u_bal = users_col.find_one({"user_id": user_id}, {"coins": 1, "_id": 0}) or {}
-                bal   = u_bal.get("coins", 0)
+                u_bal = users_col.find_one({"user_id": user_id}, {"coins": 1, fee_wallet: 1, "_id": 0}) or {}
+                bal_c = int(u_bal.get("coins", 0) or 0)
+                bal_r = round(float(u_bal.get(fee_wallet, 0) or 0), 2)
+                need  = []
+                if entry_fee > 0:   need.append(f"{entry_fee} 🪙")
+                if entry_fee_r > 0: need.append(f"₹{entry_fee_r:g}")
+                have  = []
+                if entry_fee > 0:   have.append(f"{bal_c} 🪙")
+                if entry_fee_r > 0: have.append(f"₹{bal_r:g} ({wallet_name})")
                 return jsonify({
                     "status":  "error",
-                    "message": f"Insufficient coins! Entry fee is {entry_fee} 🪙 but you only have {bal} 🪙.",
+                    "message": f"Insufficient balance! Entry fee {' + '.join(need)} hai, aapke paas {' + '.join(have)} hai.",
                 }), 400
-            fee_deducted = entry_fee
+            fee_deducted   = entry_fee
+            fee_deducted_r = entry_fee_r
             _invalidate_user_cache(user_id)
-            logger.info("Tournament fee deducted: user=%s fee=%s tournament=%s", user_id, entry_fee, tid)
+            logger.info("Tournament fee deducted: user=%s coins=%s rupees=%s tournament=%s", user_id, entry_fee, entry_fee_r, tid)
 
-        reg_doc["entry_fee_paid"] = entry_fee
+        reg_doc["entry_fee_paid"]         = entry_fee
+        reg_doc["entry_fee_rupees_paid"]  = entry_fee_r
+        reg_doc["entry_fee_wallet"]       = fee_wallet if entry_fee_r > 0 else ""
 
         # Auto-assign unique Team ID (T001, T002, ...) per tournament using atomic counter
         updated_t = tournaments_col.find_one_and_update(
@@ -5677,7 +5712,10 @@ def _tournament_register_impl():
         tournament_registrations_col.insert_one(reg_doc)
         logger.info("Tournament reg: user=%s type=%s tournament=%s fee=%s team_id=%s", user_id, "squad" if is_squad else "solo", tid, entry_fee, team_id)
 
-        fee_msg  = f" {entry_fee} coins deducted as entry fee." if entry_fee > 0 else ""
+        _fm = []
+        if entry_fee > 0:   _fm.append(f"{entry_fee} coins")
+        if entry_fee_r > 0: _fm.append(f"₹{entry_fee_r:g}")
+        fee_msg  = f" {' + '.join(_fm)} deducted as entry fee." if _fm else ""
         type_msg = "🎉 Duo registered!" if is_duo else "🎉 Squad registered!" if is_squad else "🎉 Registration successful!"
         return jsonify({
             "status":   "success",
@@ -5689,22 +5727,22 @@ def _tournament_register_impl():
         # insert ran. A same-user double-submit race can hit this branch after
         # the coins are gone but with no registration recorded — refund so the
         # race costs the user nothing.
-        if fee_deducted > 0:
+        if fee_deducted > 0 or fee_deducted_r > 0:
             try:
-                users_col.update_one({"user_id": user_id}, {"$inc": {"coins": fee_deducted}})
+                users_col.update_one({"user_id": user_id}, {"$inc": {"coins": fee_deducted, fee_wallet: fee_deducted_r}})
                 _invalidate_user_cache(user_id)
-                logger.warning("Duplicate tournament registration race: refunded %s coins to user=%s tournament=%s", fee_deducted, user_id, tid)
+                logger.warning("Duplicate tournament registration race: refunded %s coins + Rs %s to user=%s tournament=%s", fee_deducted, fee_deducted_r, user_id, tid)
             except Exception:
                 logger.error("Failed to refund entry fee after duplicate registration race: user=%s tournament=%s", user_id, tid)
         return jsonify({"status": "error", "message": "You are already registered!"}), 400
     except Exception as exc:
         logger.error("tournament_register_api error for %s: %s", user_id, exc)
         # Fee kat chuki thi par registration save nahi hui — coins wapas karo
-        if fee_deducted > 0:
+        if fee_deducted > 0 or fee_deducted_r > 0:
             try:
-                users_col.update_one({"user_id": user_id}, {"$inc": {"coins": fee_deducted}})
+                users_col.update_one({"user_id": user_id}, {"$inc": {"coins": fee_deducted, fee_wallet: fee_deducted_r}})
                 _invalidate_user_cache(user_id)
-                logger.warning("Registration failed, refunded %s coins to user=%s tournament=%s", fee_deducted, user_id, tid)
+                logger.warning("Registration failed, refunded %s coins + Rs %s to user=%s tournament=%s", fee_deducted, fee_deducted_r, user_id, tid)
                 return jsonify({"status": "error", "message": "Server error. Aapka entry fee wapas kar diya gaya hai, dobara try karo."}), 500
             except Exception:
                 logger.error("CRITICAL: refund failed after registration error: user=%s fee=%s tournament=%s", user_id, fee_deducted, tid)
@@ -5919,7 +5957,8 @@ def admin_create_tournament_api():
             "map":            sanitize_text(data.get("map", "Bermuda"), max_length=30),
             "date":           sanitize_text(data.get("date", ""), max_length=30),
             "time":           sanitize_text(data.get("time", ""), max_length=30),
-            "entry_fee":      int(data.get("entry_fee", 0)),
+            "entry_fee":      max(0, int(data.get("entry_fee", 0) or 0)),
+            "entry_fee_rupees": max(0.0, round(float(data.get("entry_fee_rupees", existing.get("entry_fee_rupees", 0) if existing else 0) or 0), 2)),
             "max_slots":      max(1, int(data.get("max_slots", data.get("max_players", 12)))),
             "max_players":    max(1, int(data.get("max_slots", data.get("max_players", 12))))
                               * _team_size_for_mode(sanitize_text(data.get("mode", "Squad"), max_length=30)),
@@ -6951,7 +6990,11 @@ def admin_panel_command(message):
         "\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n"
         "\U0001f4b0 *Coins & Rupees*\n"
         "\u2022 /addcoins `<user_id> <amount>` \u2014 Add coins\n"
-        "\u2022 /addrupees `<user_id> <amount>` \u2014 Add rupees (₹)\n"
+        "\u2022 /addrupees `<user_id> <amount>` \u2014 🎟️ *Entry Wallet* me add (sirf tournament fee, withdraw nahi)\n"
+        "\u2022 /addwinnings `<user_id> <amount>` \u2014 🏆 *Winnings Wallet* me add (UPI withdraw)\n"
+        "\u2022 /payprize `<tid> <user_id> <₹>` \u2014 Tournament prize (Winnings Wallet)\n"
+        "\u2022 /setentryfee `<tid> <₹> [coins]` \u2014 Tournament entry fee\n"
+        "\u2022 /deductrupees `<user_id> <₹> [entry]` \u2022 /rupeebalance `<user_id>`\n"
         "\u2022 /penalty `<user_id> <amount>` \u2014 Deduct coins\n\n"
         "\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\u2501\n"
         "\U0001f4b8 *Withdrawals*\n"
@@ -8682,7 +8725,7 @@ def cmd_create_tournament(message):
             f"🏆 *Title:* {title}\n"
             f"{mode_emoji} *Mode:* {mode}  |  🗺 *Map:* {map_}\n"
             f"📅 *Date:* {date}  |  ⏰ *Time:* {t_time}\n"
-            f"💰 *Entry Fee:* {entry_fee} 🪙\n"
+            f"💰 *Entry Fee:* {entry_fee} 🪙 (₹ fee ke liye /setentryfee)\n"
             f"🎯 *Slots (Teams):* {max_slots}\n"
             f"👥 *Max Players:* {max_players} ({team_size} per team)\n"
             f"🏅 *Prize Pool:* {prize_pool}\n"
@@ -8916,7 +8959,7 @@ def cmd_tournament_info(message):
             f"🎮 *Title:* {t.get('title', 'N/A')}\n"
             f"⚔️ *Mode:* {t.get('mode', 'N/A')}  |  🗺 *Map:* {t.get('map', 'N/A')}\n"
             f"📅 *Date:* {t.get('date', 'N/A')}  |  ⏰ *Time:* {t.get('time', 'N/A')}\n"
-            f"💰 *Entry Fee:* {t.get('entry_fee', 0)} 🪙\n"
+            f"💰 *Entry Fee:* {_fee_label(t)}\n"
             f"🎯 *Slots (Teams):* {_tournament_slots(t)}\n"
             f"👥 *Max Players:* {_tournament_slots(t) * _team_size_for_mode(t.get('mode', 'Solo'))}\n"
             f"🏅 *Prize Pool:* {t.get('prize_pool', 'N/A')}\n"
@@ -9426,6 +9469,98 @@ def cmd_bulk_result(message):
         bot.reply_to(message, "❌ Server error. Please try again.")
 
 
+@bot.message_handler(commands=["setentryfee"])
+def cmd_set_entry_fee(message):
+    """/setentryfee <tournament_id> <rupees> [coins]
+    Free: 0 0 | Only Rupees: 50 | Rupees + Coins: 50 100 | Only Coins: 0 100
+    Registration shuru hone ke baad fee badalna mana hai (pehle wale users se alag fee ho jayegi)."""
+    if int(message.from_user.id) != ADMIN_ID:
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 3:
+        return bot.reply_to(
+            message,
+            "📋 *Usage:* `/setentryfee <tournament_id> <rupees> [coins]`\n\n"
+            "• Free: `/setentryfee t_123 0 0`\n• Only ₹: `/setentryfee t_123 50`\n"
+            "• ₹ + Coins: `/setentryfee t_123 50 100`\n• Only Coins: `/setentryfee t_123 0 100`",
+            parse_mode="Markdown",
+        )
+    tid = parts[1]
+    try:
+        rupees = round(float(parts[2]), 2)
+        coins  = int(parts[3]) if len(parts) > 3 else 0
+    except ValueError:
+        return bot.reply_to(message, "❌ Rupees/coins number hone chahiye.")
+    if rupees < 0 or coins < 0 or rupees > 100000 or coins > 10000000:
+        return bot.reply_to(message, "❌ Invalid amount.")
+    try:
+        t = tournaments_col.find_one({"tournament_id": tid, "active": True})
+        if not t:
+            return bot.reply_to(message, f"❌ Tournament `{tid}` nahi mila.", parse_mode="Markdown")
+        regs = tournament_registrations_col.count_documents({"tournament_id": tid, "status": {"$ne": "refunded"}})
+        if regs > 0:
+            return bot.reply_to(
+                message,
+                f"⚠️ {regs} registrations ho chuki hain. Ab fee badalne se users ke saath anyay hoga.\n"
+                "Pehle `/canceltournament` karke refund do, ya naya tournament banao.",
+            )
+        tournaments_col.update_one({"tournament_id": tid}, {"$set": {"entry_fee": coins, "entry_fee_rupees": rupees}})
+        bot.reply_to(message, f"✅ `{tid}` entry fee set: *{_fee_label({'entry_fee': coins, 'entry_fee_rupees': rupees})}*", parse_mode="Markdown")
+    except Exception as exc:
+        logger.error("setentryfee error: %s", exc)
+        bot.reply_to(message, "❌ Server error.")
+
+
+@bot.message_handler(commands=["payprize"])
+def cmd_pay_prize(message):
+    """/payprize <tournament_id> <user_id> <rupees> [note] — winner ke ₹ wallet me prize credit (ek hi baar per user)."""
+    if int(message.from_user.id) != ADMIN_ID:
+        return
+    parts = (message.text or "").split(None, 4)
+    if len(parts) < 4:
+        return bot.reply_to(message, "📋 *Usage:* `/payprize <tournament_id> <user_id> <rupees> [note]`", parse_mode="Markdown")
+    tid = parts[1]
+    try:
+        uid    = int(parts[2])
+        amount = round(float(parts[3]), 2)
+    except ValueError:
+        return bot.reply_to(message, "❌ user_id/rupees number hone chahiye.")
+    note = sanitize_text(parts[4], max_length=100) if len(parts) > 4 else ""
+    if amount <= 0 or amount > 100000:
+        return bot.reply_to(message, "❌ Amount 0 se zyada aur 1,00,000 se kam hona chahiye.")
+    try:
+        t = tournaments_col.find_one({"tournament_id": tid}, {"title": 1})
+        if not t:
+            return bot.reply_to(message, f"❌ Tournament `{tid}` nahi mila.", parse_mode="Markdown")
+        reg = tournament_registrations_col.find_one({"tournament_id": tid, "user_id": uid, "status": {"$ne": "refunded"}})
+        if not reg:
+            return bot.reply_to(message, f"❌ User `{uid}` is tournament me registered nahi hai.", parse_mode="Markdown")
+        # Record pehle (unique) — dobara same user ko galti se prize dene se rokta hai; note ke saath alag-alag prize ke liye key me note
+        pay_key = f"{tid}:{uid}:{note or 'prize'}"
+        try:
+            prize_payouts_col.insert_one({
+                "_id": f"payprize:{pay_key}", "tournament_id": tid, "user_id": uid,
+                "rupees": amount, "note": note, "team_id": reg.get("team_id"), "paid_at": datetime.utcnow(),
+                "type": "rupee_prize",
+            })
+        except pymongo.errors.DuplicateKeyError:
+            return bot.reply_to(message, "⚠️ Is user ko is note ke saath prize pehle hi de diya gaya hai.")
+        res = users_col.update_one({"user_id": uid}, {"$inc": {"rupees": amount}})
+        if res.matched_count == 0:
+            prize_payouts_col.delete_one({"_id": f"payprize:{pay_key}"})
+            return bot.reply_to(message, "❌ User DB me nahi mila.")
+        _invalidate_user_cache(uid)
+        try:
+            bot.send_message(uid, f"🏆 *Tournament Prize!*\n\n₹{amount:g} aapke wallet me add ho gaya ({t.get('title','Tournament')}).", parse_mode="Markdown")
+        except Exception:
+            pass
+        bot.reply_to(message, f"✅ ₹{amount:g} credited → user `{uid}` ({tid})", parse_mode="Markdown")
+        logger.info("Prize paid: tid=%s user=%s rupees=%s", tid, uid, amount)
+    except Exception as exc:
+        logger.error("payprize error: %s", exc)
+        bot.reply_to(message, "❌ Server error.")
+
+
 @bot.message_handler(commands=["finishtournament"])
 def cmd_finish_tournament(message):
     """/finishtournament <tournament_id> — Tournament ko completed mark karo."""
@@ -9477,7 +9612,7 @@ def cmd_finish_tournament(message):
                f"Abhi hatana ho: `/hidetournament {tid}`\n\n")
             + f"Winners set karne ke liye: `/setwinners {tid} Nick:Reward | Nick:Reward | Nick:Reward`\n"
             f"💰 Coins dene ke liye: `/addcoins <user_id> <amount>`\n"
-            f"₹ Rupees dene ke liye: `/addrupees <user_id> <amount>`",
+            f"🏆 Prize (₹ Winnings Wallet) dene ke liye: `/payprize {tid} <user_id> <₹>`",
             parse_mode="Markdown",
         )
 
@@ -9941,9 +10076,11 @@ def cmd_cancel_tournament(message):
 
         # Refund: sirf tab jab tournament complete nahi hua tha (completed ke baad prize ban chuke hote hain)
         refunded_users = refunded_coins = 0
+        refunded_rupees = 0.0
         if prev.get("status") != "completed":
             for reg in list(tournament_registrations_col.find(
-                {"tournament_id": tid, "entry_fee_paid": {"$gt": 0}, "status": {"$ne": "refunded"}}
+                {"tournament_id": tid, "status": {"$ne": "refunded"},
+                 "$or": [{"entry_fee_paid": {"$gt": 0}}, {"entry_fee_rupees_paid": {"$gt": 0}}]}
             )):
                 # Atomic: har registration sirf ek baar refund hogi
                 claimed = tournament_registrations_col.find_one_and_update(
@@ -9953,21 +10090,27 @@ def cmd_cancel_tournament(message):
                 )
                 if not claimed:
                     continue
-                fee = int(claimed.get("entry_fee_paid", 0) or 0)
+                fee   = int(claimed.get("entry_fee_paid", 0) or 0)
+                fee_r = round(float(claimed.get("entry_fee_rupees_paid", 0) or 0), 2)
                 uid = claimed.get("user_id")
-                if fee <= 0 or not uid:
+                if (fee <= 0 and fee_r <= 0) or not uid:
                     continue
                 try:
-                    users_col.update_one({"user_id": uid}, {"$inc": {"coins": fee}})
+                    _wf = claimed.get("entry_fee_wallet") or "rupees"
+                    if _wf not in ("rupees", "entry_wallet"):
+                        _wf = "rupees"
+                    users_col.update_one({"user_id": uid}, {"$inc": {"coins": fee, _wf: fee_r}})
                     _invalidate_user_cache(uid)
                     refunded_users += 1
                     refunded_coins += fee
+                    refunded_rupees += fee_r
                 except Exception as _rexc:
                     logger.error("Cancel refund failed user=%s fee=%s tid=%s: %s", uid, fee, tid, _rexc)
                     tournament_registrations_col.update_one({"_id": reg["_id"]}, {"$set": {"status": "registered"}})
                     continue
                 try:
-                    bot.send_message(uid, f"🚫 Tournament cancel ho gaya. Aapki entry fee {fee} coins wapas kar di gayi hai.")
+                    _rf = " + ".join(x for x in [f"{fee} coins" if fee > 0 else "", f"₹{fee_r:g}" if fee_r > 0 else ""] if x)
+                    bot.send_message(uid, f"🚫 Tournament cancel ho gaya. Aapki entry fee {_rf} wapas kar di gayi hai.")
                 except Exception:
                     pass
                 time.sleep(0.05)
@@ -9976,7 +10119,7 @@ def cmd_cancel_tournament(message):
             message,
             f"🚫 *Tournament Cancelled!*\n\n"
             f"🆔 `{tid}` deactivate ho gaya.\n"
-            f"💸 Refund: {refunded_users} users, {refunded_coins} coins\n"
+            f"💸 Refund: {refunded_users} users, {refunded_coins} coins, ₹{refunded_rupees:g}\n"
             f"Naya tournament banane ke liye `/createtournament` use karo.",
             parse_mode="Markdown",
         )
@@ -10405,12 +10548,12 @@ def cmd_premium_status(message):
 
 @bot.message_handler(commands=["addrupees"])
 def cmd_add_rupees(message):
-    """/addrupees <user_id> <amount>"""
+    """/addrupees <user_id> <amount> — user ke ENTRY WALLET me add (sirf tournament fee; withdraw nahi hota)."""
     if int(message.from_user.id) != ADMIN_ID:
         return
     parts = message.text.strip().split()
     if len(parts) < 3:
-        return bot.reply_to(message, "Usage: /addrupees <user_id> <amount>\nExample: /addrupees 123456 50.00")
+        return bot.reply_to(message, "Usage: /addrupees <user_id> <amount>\nExample: /addrupees 123456 50.00\n(Entry Wallet me jata hai — withdraw nahi hota. Winnings ke liye /addwinnings)")
     try:
         target_id = int(parts[1])
         amount    = round(float(parts[2]), 2)
@@ -10420,28 +10563,56 @@ def cmd_add_rupees(message):
         return bot.reply_to(message, "❌ Invalid user ID or amount.")
     _res = users_col.update_one(
         {"user_id": target_id},
-        {"$inc": {"rupees": amount}},
+        {"$inc": {"entry_wallet": amount}},
         upsert=False,
     )
     if _res.matched_count == 0:
         return bot.reply_to(message, f"❌ User {target_id} database me nahi mila.")
     _invalidate_user_cache(target_id)
     try:
-        bot.send_message(target_id, f"💰 *₹{amount:.2f} credited* to your rupee wallet by admin!", parse_mode="Markdown")
+        bot.send_message(target_id, f"🎟️ *₹{amount:.2f} added* to your Entry Wallet!\n\nIse tournament entry fee ke liye use kar sakte ho (withdraw nahi hota).", parse_mode="Markdown")
     except Exception:
         pass
-    bot.reply_to(message, f"✅ ₹{amount:.2f} rupees added to user {target_id}.")
-    logger.info("Admin added ₹%s rupees to user %s", amount, target_id)
+    bot.reply_to(message, f"✅ ₹{amount:.2f} → user {target_id} ke *Entry Wallet* me add.", parse_mode="Markdown")
+    logger.info("Admin added ₹%s to ENTRY wallet of user %s", amount, target_id)
 
 
-@bot.message_handler(commands=["deductrupees"])
-def cmd_deduct_rupees(message):
-    """/deductrupees <user_id> <amount>"""
+@bot.message_handler(commands=["addwinnings"])
+def cmd_add_winnings(message):
+    """/addwinnings <user_id> <amount> — WINNINGS WALLET me add (UPI withdraw ho sakta hai). Prize ke liye /payprize better hai."""
     if int(message.from_user.id) != ADMIN_ID:
         return
     parts = message.text.strip().split()
     if len(parts) < 3:
-        return bot.reply_to(message, "Usage: /deductrupees <user_id> <amount>\nExample: /deductrupees 123456 10.00")
+        return bot.reply_to(message, "Usage: /addwinnings <user_id> <amount>")
+    try:
+        target_id = int(parts[1])
+        amount    = round(float(parts[2]), 2)
+        if not math.isfinite(amount) or amount <= 0:
+            raise ValueError
+    except ValueError:
+        return bot.reply_to(message, "❌ Invalid user ID or amount.")
+    _res = users_col.update_one({"user_id": target_id}, {"$inc": {"rupees": amount}})
+    if _res.matched_count == 0:
+        return bot.reply_to(message, f"❌ User {target_id} database me nahi mila.")
+    _invalidate_user_cache(target_id)
+    try:
+        bot.send_message(target_id, f"🏆 *₹{amount:.2f} added* to your Winnings Wallet!", parse_mode="Markdown")
+    except Exception:
+        pass
+    bot.reply_to(message, f"✅ ₹{amount:.2f} → user {target_id} ke *Winnings Wallet* me add.", parse_mode="Markdown")
+    logger.info("Admin added ₹%s to WINNINGS wallet of user %s", amount, target_id)
+
+
+@bot.message_handler(commands=["deductrupees"])
+def cmd_deduct_rupees(message):
+    """/deductrupees <user_id> <amount> [entry] — default Winnings Wallet se, 'entry' likhne par Entry Wallet se."""
+    if int(message.from_user.id) != ADMIN_ID:
+        return
+    parts = message.text.strip().split()
+    if len(parts) < 3:
+        return bot.reply_to(message, "Usage: /deductrupees <user_id> <amount> [entry]\nExample: /deductrupees 123456 10.00 (Winnings se)\n/deductrupees 123456 10.00 entry (Entry Wallet se)")
+    _wfield = "entry_wallet" if len(parts) > 3 and parts[3].lower() == "entry" else "rupees"
     try:
         target_id = int(parts[1])
         amount    = round(float(parts[2]), 2)
@@ -10451,17 +10622,17 @@ def cmd_deduct_rupees(message):
         return bot.reply_to(message, "❌ Invalid user ID or amount.")
     # Atomic: balance se zyada deduct nahi hoga (negative balance nahi banega)
     result = users_col.find_one_and_update(
-        {"user_id": target_id, "rupees": {"$gte": amount}},
-        {"$inc": {"rupees": -amount}},
+        {"user_id": target_id, _wfield: {"$gte": amount}},
+        {"$inc": {_wfield: -amount}},
         return_document=True,
     )
     if not result:
-        _u = users_col.find_one({"user_id": target_id}, {"rupees": 1})
+        _u = users_col.find_one({"user_id": target_id}, {_wfield: 1})
         if not _u:
             return bot.reply_to(message, f"❌ User {target_id} not found.")
-        return bot.reply_to(message, f"❌ Balance kam hai (₹{float(_u.get('rupees', 0) or 0):.2f}). Itna deduct nahi ho sakta.")
+        return bot.reply_to(message, f"❌ Balance kam hai (₹{float(_u.get(_wfield, 0) or 0):.2f}). Itna deduct nahi ho sakta.")
     _invalidate_user_cache(target_id)
-    new_bal = round(float(result.get("rupees", 0) or 0), 2)
+    new_bal = round(float(result.get(_wfield, 0) or 0), 2)
     bot.reply_to(message, f"✅ ₹{amount:.2f} deducted from user {target_id}. New balance: ₹{max(0, new_bal):.2f}")
     logger.info("Admin deducted ₹%s rupees from user %s", amount, target_id)
 
@@ -10478,14 +10649,15 @@ def cmd_rupee_balance(message):
         target_id = int(parts[1])
     except ValueError:
         return bot.reply_to(message, "❌ Invalid user ID.")
-    user = users_col.find_one({"user_id": target_id}, {"rupees": 1, "coins": 1, "username": 1})
+    user = users_col.find_one({"user_id": target_id}, {"rupees": 1, "entry_wallet": 1, "coins": 1, "username": 1})
     if not user:
         return bot.reply_to(message, f"❌ User {target_id} not found.")
     bot.reply_to(
         message,
         f"💰 *User {target_id}* (@{md_safe(user.get('username') or 'N/A')})\n"
         f"🪙 Coins: `{user.get('coins', 0)}`\n"
-        f"₹ Rupees: `₹{round(user.get('rupees', 0.0), 2):.2f}`",
+        f"🎟️ Entry Wallet: `₹{round(float(user.get('entry_wallet', 0.0) or 0.0), 2):.2f}`\n"
+        f"🏆 Winnings Wallet: `₹{round(float(user.get('rupees', 0.0) or 0.0), 2):.2f}`",
         parse_mode="Markdown",
     )
 
