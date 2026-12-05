@@ -590,6 +590,8 @@ async function fetchLiveData() {
             const rupeeBalEl = document.getElementById('rupee-balance');
             const rupeeWdEl  = document.getElementById('rupee-wd-balance-text');
             if (rupeeBalEl) rupeeBalEl.textContent = rupees;
+            const entryBalEl = document.getElementById('entry-wallet-balance');
+            if (entryBalEl) entryBalEl.textContent = parseFloat(data.entry_wallet || 0).toFixed(2);
             if (rupeeWdEl)  rupeeWdEl.textContent  = '₹' + rupees;
 
             // ── Premium badge in balance area ─────────────────────────────
@@ -3871,6 +3873,60 @@ async function selectTournamentTab(tid) {
 }
 
 // Load a specific tournament by ID
+// ============================================================
+// WALLETS: Entry Wallet (sirf tournament fee) / Winnings Wallet (UPI withdraw)
+// ============================================================
+let _activeWallet = 'entry';
+function switchWallet(w) {
+    _activeWallet = (w === 'win') ? 'win' : 'entry';
+    const pe = document.getElementById('wallet-panel-entry');
+    const pw = document.getElementById('wallet-panel-win');
+    if (pe) pe.style.display = _activeWallet === 'entry' ? '' : 'none';
+    if (pw) pw.style.display = _activeWallet === 'win'   ? '' : 'none';
+    const on  = { entry: 'linear-gradient(135deg,#2563eb,#1d4ed8)', win: 'linear-gradient(135deg,#16a34a,#15803d)' };
+    ['entry', 'win'].forEach(k => {
+        const b = document.getElementById('wallet-tab-' + k);
+        if (!b) return;
+        const active = k === _activeWallet;
+        b.style.background = active ? on[k] : 'transparent';
+        b.style.color      = active ? '#fff' : '#94a3b8';
+    });
+}
+function goToRupeeWithdraw() {
+    try { switchTab('rewards', document.getElementById('nav-home')); } catch (_) {}
+    setTimeout(() => {
+        const c = document.getElementById('rupee-withdraw-card');
+        if (c && c.scrollIntoView) c.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 150);
+}
+document.addEventListener('DOMContentLoaded', () => { try { switchWallet('entry'); } catch (_) {} });
+
+// Tournament registration: kis wallet se fee kate
+let _payFrom = 'entry';
+function setPayFrom(w) {
+    _payFrom = (w === 'winnings') ? 'winnings' : 'entry';
+    ['entry', 'winnings'].forEach(k => {
+        const el = document.getElementById('payfrom-' + k);
+        if (!el) return;
+        const a = k === _payFrom;
+        el.style.borderColor = a ? '#f1c40f' : 'rgba(255,255,255,0.12)';
+        el.style.background  = a ? 'rgba(241,196,15,0.10)' : 'rgba(255,255,255,0.03)';
+    });
+}
+
+// Tournament entry fee helpers: Free / Only ₹ / ₹ + Coins / Only Coins
+function _feeIsFree(t) {
+    return !(Number(t && t.entry_fee) > 0) && !(Number(t && t.entry_fee_rupees) > 0);
+}
+function _feeText(t) {
+    const r = Number(t && t.entry_fee_rupees) || 0;
+    const c = Number(t && t.entry_fee) || 0;
+    const p = [];
+    if (r > 0) p.push('₹' + (Math.round(r * 100) / 100));
+    if (c > 0) p.push(c + ' 🪙');
+    return p.length ? p.join(' + ') : 'Free';
+}
+
 async function loadTournamentById(tid, forceRefresh) {
     const content = document.getElementById('tournament-content');
 
@@ -3964,7 +4020,7 @@ function _renderTournament(t, winners, roundsData) {
     <div class="t-hero">
         <div class="t-hero-top">
             <span class="t-hero-badge ${_hBadgeCls}">${_hBadgeLabel}</span>
-            ${t.entry_fee == 0 ? `<span class="t-hero-chip">🆓 Free Entry</span>` : `<span class="t-hero-chip" style="color:#f1c40f;background:rgba(241,196,15,0.12);border-color:rgba(241,196,15,0.35);">💰 ${t.entry_fee} 🪙 Entry</span>`}
+            ${_feeIsFree(t) ? `<span class="t-hero-chip">🆓 Free Entry</span>` : `<span class="t-hero-chip" style="color:#f1c40f;background:rgba(241,196,15,0.12);border-color:rgba(241,196,15,0.35);">💰 ${_feeText(t)} Entry</span>`}
         </div>
         <h2 class="t-hero-title">${_esc(t.title || 'Free Fire Tournament')}</h2>
         <div class="t-hero-tags">
@@ -4137,21 +4193,37 @@ function _renderTournament(t, winners, roundsData) {
 
         } else {
             // ── Registration form ──
-            const fee = t.entry_fee || 0;
-            const feeBox = fee > 0
+            const fee = !_feeIsFree(t);
+            _payFrom = 'entry';
+            const feeStr = _feeText(t);
+            const feeBox = fee
                 ? `<div style="background:rgba(241,196,15,0.07);border:1px solid rgba(241,196,15,0.30);border-radius:12px;padding:12px 14px;margin-bottom:12px;display:flex;align-items:center;gap:10px;">
                     <span style="font-size:24px;">💰</span>
                     <div>
-                        <p style="font-size:13px;font-weight:800;color:#f1c40f;margin:0;">Entry Fee: ${fee} Coins</p>
-                        <p style="font-size:11px;color:#94a3b8;margin:3px 0 0;">Yeh coins aapke balance se automatically kaat liye jayenge registration ke time.</p>
+                        <p style="font-size:13px;font-weight:800;color:#f1c40f;margin:0;">Entry Fee: ${feeStr}</p>
+                        <p style="font-size:11px;color:#94a3b8;margin:3px 0 0;">Yeh amount aapke wallet/balance se registration ke time automatically kat jayega.</p>
                     </div>
-                  </div>`
+                  </div>
+                  ${Number(t.entry_fee_rupees) > 0 ? `
+                  <div style="margin-bottom:12px;">
+                    <p style="font-size:11px;color:#94a3b8;margin:0 0 6px;font-weight:700;">₹ kis wallet se pay karna hai?</p>
+                    <div style="display:flex;gap:8px;">
+                        <div id="payfrom-entry" onclick="setPayFrom('entry')" style="flex:1;padding:10px;background:rgba(241,196,15,0.10);border:1.5px solid #f1c40f;border-radius:12px;cursor:pointer;text-align:center;">
+                            <p style="font-size:11px;color:#60a5fa;margin:0;font-weight:800;">🎟️ Entry Wallet</p>
+                            <p style="font-size:14px;color:#e2e8f0;margin:3px 0 0;font-weight:800;">₹${(Number(userData.entry_wallet)||0).toFixed(2)}</p>
+                        </div>
+                        <div id="payfrom-winnings" onclick="setPayFrom('winnings')" style="flex:1;padding:10px;border:1.5px solid rgba(255,255,255,0.12);border-radius:12px;cursor:pointer;text-align:center;">
+                            <p style="font-size:11px;color:#4ade80;margin:0;font-weight:800;">🏆 Winnings Wallet</p>
+                            <p style="font-size:14px;color:#e2e8f0;margin:3px 0 0;font-weight:800;">₹${(Number(userData.rupees)||0).toFixed(2)}</p>
+                        </div>
+                    </div>
+                  </div>` : ''}`
                 : `<div style="background:rgba(74,222,128,0.05);border:1px solid rgba(74,222,128,0.15);border-radius:12px;padding:12px;margin-bottom:12px;">
                     <p style="font-size:12px;color:#94a3b8;margin:0;">🎮 Enter your Free Fire details to join the tournament.</p>
                    </div>`;
 
-            const btnLabel = fee > 0
-                ? (isDuo ? `🤝 Register Duo & Pay ${fee} 🪙` : isSquad ? `🛡️ Register Squad & Pay ${fee} 🪙` : `🎯 Register & Pay ${fee} 🪙`)
+            const btnLabel = fee
+                ? (isDuo ? `🤝 Register Duo & Pay ${feeStr}` : isSquad ? `🛡️ Register Squad & Pay ${feeStr}` : `🎯 Register & Pay ${feeStr}`)
                 : (isDuo ? '🤝 Register Duo' : isSquad ? '🛡️ Register Squad' : '🎯 Register for Tournament');
 
             if (isDuo) {
@@ -5051,7 +5123,8 @@ function _showTournamentTnC(onAccept) {
                 font-size:12.5px; color:#94a3b8; line-height:1.7;
             ">
                 <p style="margin:0 0 8px;color:#cbd5e1;font-weight:700;">📋 General Rules</p>
-                <p style="margin:0 0 6px;">• Entry fee is <b style="color:#f87171;">non-refundable</b> once registration is confirmed. If the organizer <b style="color:#4ade80;">cancels</b> the tournament, your entry fee is returned as coins.</p>
+                <p style="margin:0 0 6px;">• Entry can be <b>Free, Rupees (₹), Rupees + Coins or Coins</b> and is deducted from your wallet on registration. The fee is <b style="color:#f87171;">non-refundable</b> once registration is confirmed — no refund for leaving, skipping, joining late, wrong UID or disqualification.</p>
+                <p style="margin:0 0 6px;">• Full refund (to your in-app wallet) only if the organizer <b style="color:#4ade80;">cancels</b> the tournament / it is not held, or registration fails due to a server error. There is no self-cancel after registering.</p>
                 <p style="margin:0 0 6px;">• Players must use their own Free Fire UID & Nickname. Fake details will lead to <b>disqualification</b>.</p>
                 <p style="margin:0 0 6px;">• Cheating, hacking, <b style="color:#f87171;">panels</b>, scripts, mods, bug abuse or any unfair means is strictly prohibited. Violators will be permanently banned.</p>
                 <p style="margin:0 0 6px;">• You must join the in-game room on time. Late entries will not be accommodated.</p>
@@ -5191,7 +5264,7 @@ async function registerForTournament() {
             return;
         }
 
-        payload = { user_id: userId, tournament_id: _selectedTid, team_name: teamName, members };
+        payload = { user_id: userId, tournament_id: _selectedTid, team_name: teamName, members, pay_from: _payFrom };
 
     } else {
         // ── Solo validation ──
@@ -5205,7 +5278,7 @@ async function registerForTournament() {
             if (msg) { msg.style.color = '#ef4444'; msg.textContent = '⚠️ FF UID must be 5-15 digits only.'; }
             return;
         }
-        payload = { user_id: userId, tournament_id: _selectedTid, ff_uid: uid, ff_nickname: nick };
+        payload = { user_id: userId, tournament_id: _selectedTid, ff_uid: uid, ff_nickname: nick, pay_from: _payFrom };
     }
 
     const loadingTxt = isDuoForm ? '⏳ Registering Duo...' : isTeamForm ? '⏳ Registering Squad...' : '⏳ Registering...';
@@ -5227,6 +5300,7 @@ async function registerForTournament() {
             delete _tournamentCache[_selectedTid];
             delete _tournamentRegCache[_selectedTid];
             setTimeout(() => loadTournamentById(_selectedTid, true), 800);
+            try { fetchLiveData(); } catch (_) {}   // wallet/coin balance turant refresh
         } else {
             if (msg) { msg.style.color = '#ef4444'; msg.textContent = '❌ ' + (data.message || 'Registration failed.'); }
             if (btn) { btn.disabled = false; btn.textContent = resetTxt; }
