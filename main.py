@@ -74,7 +74,6 @@ FRONTEND_URL      = (os.getenv("FRONTEND_URL")       or "https://sahdakshsanoj-b
 ADMIN_TOKEN       = (os.getenv("ADMIN_TOKEN")        or "").strip()
 MOD_TOKEN         = (os.getenv("MOD_TOKEN")          or "").strip()
 MONETAG_API_TOKEN = (os.getenv("MONETAG_API_TOKEN")  or "").strip()  # Monetag publisher API token
-WEBHOOK_SECRET = hashlib.sha256(BOT_TOKEN.encode()).hexdigest()[:32] if BOT_TOKEN else ""
 
 # Referral Lock — Render dashboard mein set karo: REFERRAL_ACTIVE = false → bypass referral check
 # Default: true (5 referrals required before withdrawal)
@@ -248,7 +247,6 @@ CHANNEL_REWARDS            = {          # per-channel override (sponsor slots ea
     "slot1": 3,
     "slot2": 3,
 }
-CHANNEL_TOTAL_REWARD       = 15
 
 AD_COOLDOWN_SECONDS = 10   # do ad claims ke beech ka gap (seconds)
 
@@ -265,7 +263,6 @@ for _pair in (os.getenv("OFFICIAL_CHANNELS") or "").split(","):
 MAX_ADS_PER_DAY            = 10
 AD_COIN_REWARD             = 5
 AD_CLAIM_TOKEN_TTL_SECONDS = 300
-AD_MIN_PER_DAY             = 8
 
 PROMO_TASK_REWARD = 5
 ALL_TASKS_BONUS   = 10
@@ -280,7 +277,6 @@ PREMIUM_SPIN_PER_DAY      = 15   # Premium: 15 spins/day (free: SPIN_PER_DAY)
 PREMIUM_MIN_WITHDRAW      = 10000 # Premium: lower withdrawal minimum
 PREMIUM_REFERRAL_NEEDED   = 2    # Premium: sirf 2 referrals chahiye
 PREMIUM_AD_REWARD         = 10   # Premium: 10 coins/ad (normal: AD_COIN_REWARD=5)
-PREMIUM_REFERRAL_BONUS    = 200  # Premium: 2x referral join bonus (normal: REFERRAL_JOIN_BONUS=30... wait its commission based)
 PREMIUM_PLANS = {
     "weekly":    {"label": "Weekly",    "days": 7,   "price": 29},
     "monthly":   {"label": "Monthly",   "days": 30,  "price": 79},
@@ -324,7 +320,6 @@ COMMISSION_RATE          = 0.10   # 10% commission on eligible earnings
 COMMISSION_DAILY_LIMIT   = 200    # Max commission coins a sponsor earns per day
 COMMISSION_PER_REF_LIMIT = 50     # Max commission from a single referral per day
 ACTIVE_REF_MIN_COINS     = 10     # Referral is "active" if they've earned >= this many coins
-REFERRAL_JOIN_BONUS      = 30     # Coins sponsor earns when referral joins (existing)
 
 # Milestone rewards — claimed once per sponsor when active referral count is reached
 MILESTONES = [
@@ -1012,27 +1007,6 @@ def verify_telegram_init_data(init_data: str, max_age: int = 86400) -> dict | No
         return None
 
 
-def get_verified_user_id(request_data: dict) -> int | None:
-    init_data = request_data.get("init_data", "")
-    if init_data:
-        params = verify_telegram_init_data(init_data)
-        if params is None:
-            return None
-        user_str = params.get("user", "{}")
-        try:
-            user_obj = json.loads(user_str)
-            return int(user_obj.get("id", 0)) or None
-        except Exception:
-            return None
-    raw = request_data.get("user_id")
-    if raw is None:
-        return None
-    try:
-        return int(raw)
-    except (ValueError, TypeError):
-        return None
-
-
 # ============================================================
 # 9. RATE LIMITING (MongoDB-backed)
 # ============================================================
@@ -1681,14 +1655,6 @@ def count_task_type_completions_today(
                 count += 1
     return count
 
-
-# ============================================================
-# 16. STATS CACHE
-# ============================================================
-
-_stats_cache: dict       = {}
-_stats_cache_time: float = 0.0
-STATS_CACHE_TTL          = 60
 
 
 # ============================================================
@@ -7415,13 +7381,6 @@ def cmd_monetag_stats(message):
         ads_today_total = int(agg_today[0]["total_ads"]) if agg_today else 0
         active_ad_users = int(agg_today[0]["users"])     if agg_today else 0
 
-        # All-time total ads (sum of ads_today for all dates — best estimate from DB)
-        agg_all = list(users_col.aggregate([
-            {"$group": {"_id": None,
-                        "total": {"$sum": {"$ifNull": ["$ads_today", 0]}}}}
-        ]))
-        # Note: ads_today resets daily so this only reflects today across all users;
-        # for all-time we use a separate counter if available, else show today only.
         total_users_ever = users_col.count_documents({})
 
         lines.append("\U0001f4ca *Internal Tracker (MongoDB)*")
@@ -7443,7 +7402,6 @@ def cmd_monetag_stats(message):
         lines.append("  Get token: Monetag Dashboard → API → Publisher Token")
     else:
         try:
-            yesterday_str = str(date.fromordinal(date.today().toordinal() - 1))
             api_url = "https://api.monetag.com/api/pub/statistic/list/"
             headers = {
                 "Authorization": f"Bearer {MONETAG_API_TOKEN}",
@@ -7499,39 +7457,12 @@ def cmd_monetag_stats(message):
 # 💣 BOMB BOX CHALLENGE — Helper
 # ============================================================
 
-def _bomb_cooldown_remaining(user_id: int) -> int:
-    """Return seconds left on bomb box cooldown, 0 if ready."""
-    try:
-        last = bomb_box_col.find_one(
-            {"user_id": user_id, "played": True},
-            sort=[("timestamp", -1)]
-        )
-        if not last:
-            return 0
-        elapsed = time.time() - last.get("timestamp", 0)
-        remaining = BOMB_BOX_COOLDOWN_SECS - elapsed
-        return max(0, int(remaining))
-    except Exception:
-        return 0
-
-
 def _make_box_layout() -> list:
     """Shuffle 3 rewards + 1 bomb into 4 boxes."""
     boxes = [{"type": "reward", "value": v} for v in BOMB_BOX_REWARDS]
     boxes.append({"type": "bomb", "value": 0})
     random.shuffle(boxes)
     return boxes
-
-
-def _bomb_box_markup(game_id: str) -> types.InlineKeyboardMarkup:
-    """2×2 inline keyboard for picking a box."""
-    mk = types.InlineKeyboardMarkup(row_width=2)
-    btns = [
-        types.InlineKeyboardButton(f"📦 Box {i+1}", callback_data=f"bb_pick:{game_id}:{i}")
-        for i in range(4)
-    ]
-    mk.add(*btns)
-    return mk
 
 
 # ============================================================
@@ -9040,7 +8971,6 @@ def cmd_tournament_regs(message):
 
         mode     = (t.get("mode", "Solo") or "Solo").strip().lower()
         is_team  = mode in ("squad", "duo")
-        mode_emoji = {"squad": "🛡️", "duo": "🤝"}.get(mode, "👤")
         lines    = [f"📋 *{t.get('title', 'Tournament')} — Registrations ({len(regs)})*\n🆔 `{tid}`\n"]
 
         for i, r in enumerate(regs, 1):
