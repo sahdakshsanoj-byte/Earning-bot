@@ -2223,23 +2223,6 @@ async function redeemPromo() {
 // ============================================================
 let _selectedWithdrawMethod = 'upi';
 
-function selectWithdrawMethod(method) {
-    _selectedWithdrawMethod = method;
-    const colors = { upi: '#2ecc71', google: '#f59e0b' };
-    const bg     = { upi: '#0d2318', google: '#1c1600' };
-    ['upi', 'google'].forEach(m => {
-        const btn   = document.getElementById(`method-btn-${m}`);
-        const panel = document.getElementById(`method-input-${m}`);
-        if (btn) {
-            const active = m === method;
-            btn.style.borderColor = active ? colors[m] : '#334155';
-            btn.style.color       = active ? colors[m] : '#94a3b8';
-            btn.style.background  = active ? bg[m]     : '#0f2027';
-        }
-        if (panel) panel.style.display = m === method ? '' : 'none';
-    });
-}
-
 async function requestWithdraw() {
     if (!userId) return showToast("User ID not found!", "error");
     if (_pendingRequests.has('withdraw')) return showToast("Request already in progress...", "error");
