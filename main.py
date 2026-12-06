@@ -6522,6 +6522,18 @@ def deposit_history(user_id):
 
 @bot.callback_query_handler(func=lambda call: (call.data or "").startswith(("dep_ok_", "dep_no_")))
 def deposit_decision_callback(call):
+    try:
+        _deposit_decision_impl(call)
+    except Exception as exc:
+        logger.error("deposit callback error: %s", exc)
+        try:
+            bot.answer_callback_query(call.id, "Error — logs check karo.", show_alert=True)
+        except Exception:
+            pass
+
+
+def _deposit_decision_impl(call):
+    # Pehle turant answer: button ka loading spinner band ho jaye
     if int(call.from_user.id) != ADMIN_ID:
         return bot.answer_callback_query(call.id, "Not allowed.")
     approve = call.data.startswith("dep_ok_")
@@ -11129,7 +11141,10 @@ def run_bot() -> None:
                 logger.info("Bot commands registered successfully.")
             except Exception as cmd_exc:
                 logger.warning("Could not set bot commands: %s", cmd_exc)
-            bot.polling(none_stop=True, interval=1, timeout=20)
+            # allowed_updates explicitly set: warna Telegram purani setting yaad rakhta hai
+            # aur inline buttons (callback_query) ke updates bot tak aate hi nahi.
+            bot.polling(none_stop=True, interval=1, timeout=20,
+                        allowed_updates=["message", "callback_query"])
         except Exception as exc:
             error_text = str(exc)
             if "409" in error_text or "Conflict" in error_text or "getUpdates" in error_text:
