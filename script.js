@@ -3874,6 +3874,63 @@ async function selectTournamentTab(tid) {
 
 // Load a specific tournament by ID
 // ============================================================
+// ADD BALANCE (Entry Wallet) — UPI payment + UTR request
+// ============================================================
+function openAddBalance() {
+    const m = document.getElementById('addbal-modal');
+    if (!m) return;
+    const upi = (typeof CONFIG !== 'undefined' && CONFIG.ADMIN_UPI) ? CONFIG.ADMIN_UPI : 'sahdaksh@fam';
+    const upiEl = document.getElementById('dep-upi'); if (upiEl) upiEl.textContent = upi;
+    const qrUrl = (typeof CONFIG !== 'undefined' && CONFIG.ADMIN_QR_URL) ? CONFIG.ADMIN_QR_URL : (window.location.href.replace(/[^/]*$/, '') + 'payment_qr.jpg');
+    const wrap = document.getElementById('dep-qr-wrap'), img = document.getElementById('dep-qr-img');
+    if (img && wrap) { img.onerror = () => { wrap.style.display = 'none'; }; img.onload = () => { wrap.style.display = 'block'; }; img.src = qrUrl; }
+    const msg = document.getElementById('dep-msg'); if (msg) msg.textContent = '';
+    m.style.display = 'block';
+    loadDepositHistory();
+}
+function closeAddBalance() { const m = document.getElementById('addbal-modal'); if (m) m.style.display = 'none'; }
+function setDepositAmt(v) { const e = document.getElementById('dep-amount'); if (e) e.value = v; }
+function copyDepositUpi() {
+    const upi = (typeof CONFIG !== 'undefined' && CONFIG.ADMIN_UPI) ? CONFIG.ADMIN_UPI : 'sahdaksh@fam';
+    copyText(upi, 'UPI ID copied!');
+}
+async function loadDepositHistory() {
+    const box = document.getElementById('dep-history');
+    if (!box || !userId) return;
+    try {
+        const r = await fetch(`${CONFIG.API_BASE_URL}/deposit/history/${userId}`);
+        const d = await r.json();
+        const rows = (d && d.history) || [];
+        const icon = { pending: '⏳ Pending', approved: '✅ Approved', rejected: '❌ Rejected' };
+        box.innerHTML = rows.length
+            ? rows.map(x => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><span>₹${Number(x.amount)} <span style="color:#64748b;">• ${x.date || ''}</span></span><span>${icon[x.status] || x.status}</span></div>`).join('')
+            : '<p style="color:#64748b;margin:0;">Abhi koi request nahi.</p>';
+    } catch (_) { box.innerHTML = ''; }
+}
+async function submitDeposit() {
+    const msg = document.getElementById('dep-msg'), btn = document.getElementById('dep-submit');
+    const amount = parseFloat(document.getElementById('dep-amount').value);
+    const utr = (document.getElementById('dep-utr').value || '').replace(/\s+/g, '').toUpperCase();
+    const setMsg = (t, ok) => { if (msg) { msg.style.color = ok ? '#4ade80' : '#ef4444'; msg.textContent = t; } };
+    if (!isFinite(amount) || amount < 10 || amount > 5000) return setMsg('Amount ₹10 se ₹5000 ke beech likho.', false);
+    if (!/^[A-Z0-9]{10,25}$/.test(utr)) return setMsg('UTR galat hai (12 digit ka hota hai).', false);
+    if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
+    try {
+        const r = await fetchWithRetry(`${CONFIG.API_BASE_URL}/deposit/request`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ user_id: userId, amount, utr })
+        });
+        const d = await r.json();
+        if (d.status === 'success') {
+            setMsg('✅ ' + d.message, true);
+            document.getElementById('dep-utr').value = '';
+            loadDepositHistory();
+        } else setMsg('❌ ' + (d.message || 'Failed'), false);
+    } catch (_) { setMsg('⚠️ Network error. Dobara try karo.', false); }
+    if (btn) { btn.disabled = false; btn.textContent = 'Submit Request'; }
+}
+
+// ============================================================
 // WALLETS: Entry Wallet (sirf tournament fee) / Winnings Wallet (UPI withdraw)
 // ============================================================
 let _activeWallet = 'entry';
