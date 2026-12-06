@@ -3904,7 +3904,7 @@ async function loadDepositHistory() {
         const icon = { pending: '⏳ Pending', approved: '✅ Approved', rejected: '❌ Rejected' };
         box.innerHTML = rows.length
             ? rows.map(x => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><span>₹${Number(x.amount)} <span style="color:#64748b;">• ${x.date || ''}</span></span><span>${icon[x.status] || x.status}</span></div>`).join('')
-            : '<p style="color:#64748b;margin:0;">Abhi koi request nahi.</p>';
+            : '<p style="color:#64748b;margin:0;">No requests yet.</p>';
     } catch (_) { box.innerHTML = ''; }
 }
 async function submitDeposit() {
@@ -3912,8 +3912,8 @@ async function submitDeposit() {
     const amount = parseFloat(document.getElementById('dep-amount').value);
     const utr = (document.getElementById('dep-utr').value || '').replace(/\s+/g, '').toUpperCase();
     const setMsg = (t, ok) => { if (msg) { msg.style.color = ok ? '#4ade80' : '#ef4444'; msg.textContent = t; } };
-    if (!isFinite(amount) || amount < 10 || amount > 5000) return setMsg('Amount ₹10 se ₹5000 ke beech likho.', false);
-    if (!/^[A-Z0-9]{10,25}$/.test(utr)) return setMsg('UTR galat hai (12 digit ka hota hai).', false);
+    if (!isFinite(amount) || amount < 10 || amount > 30) return setMsg('Enter an amount between ₹10 and ₹30.', false);
+    if (!/^[A-Z0-9]{10,25}$/.test(utr)) return setMsg('Invalid UTR (it is a 12-digit number).', false);
     if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
     try {
         const r = await fetchWithRetry(`${CONFIG.API_BASE_URL}/deposit/request`, {
@@ -3926,7 +3926,7 @@ async function submitDeposit() {
             document.getElementById('dep-utr').value = '';
             loadDepositHistory();
         } else setMsg('❌ ' + (d.message || 'Failed'), false);
-    } catch (_) { setMsg('⚠️ Network error. Dobara try karo.', false); }
+    } catch (_) { setMsg('⚠️ Network error. Please try again.', false); }
     if (btn) { btn.disabled = false; btn.textContent = 'Submit Request'; }
 }
 
@@ -4258,12 +4258,12 @@ function _renderTournament(t, winners, roundsData) {
                     <span style="font-size:24px;">💰</span>
                     <div>
                         <p style="font-size:13px;font-weight:800;color:#f1c40f;margin:0;">Entry Fee: ${feeStr}</p>
-                        <p style="font-size:11px;color:#94a3b8;margin:3px 0 0;">Yeh amount aapke wallet/balance se registration ke time automatically kat jayega.</p>
+                        <p style="font-size:11px;color:#94a3b8;margin:3px 0 0;">This amount will be deducted from your wallet/balance when you register.</p>
                     </div>
                   </div>
                   ${Number(t.entry_fee_rupees) > 0 ? `
                   <div style="margin-bottom:12px;">
-                    <p style="font-size:11px;color:#94a3b8;margin:0 0 6px;font-weight:700;">₹ kis wallet se pay karna hai?</p>
+                    <p style="font-size:11px;color:#94a3b8;margin:0 0 6px;font-weight:700;">Pay the ₹ fee from which wallet?</p>
                     <div style="display:flex;gap:8px;">
                         <div id="payfrom-entry" onclick="setPayFrom('entry')" style="flex:1;padding:10px;background:rgba(241,196,15,0.10);border:1.5px solid #f1c40f;border-radius:12px;cursor:pointer;text-align:center;">
                             <p style="font-size:11px;color:#60a5fa;margin:0;font-weight:800;">🎟️ Entry Wallet</p>
