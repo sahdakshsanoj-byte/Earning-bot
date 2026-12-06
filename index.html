@@ -1721,12 +1721,12 @@
 
             <div id="wallet-panel-entry">
                 <p style="font-size:30px;font-weight:800;color:#60a5fa;margin:0;">₹<span id="entry-wallet-balance">0.00</span></p>
-                <p style="font-size:11px;color:#94a3b8;margin:6px 0 0;line-height:1.5;">Sirf <b style="color:#cbd5e1;">tournament entry fee</b> ke liye. Is wallet se withdrawal nahi hota.</p>
+                <p style="font-size:11px;color:#94a3b8;margin:6px 0 0;line-height:1.5;">For <b style="color:#cbd5e1;">tournament entry fees</b> only. Money in this wallet cannot be withdrawn.</p>
                 <button class="btn" onclick="openAddBalance()" style="margin-top:10px;background:linear-gradient(135deg,#2563eb,#1d4ed8);font-weight:700;">➕ Add Balance</button>
             </div>
             <div id="wallet-panel-win" style="display:none;">
                 <p style="font-size:30px;font-weight:800;color:#4ade80;margin:0;">₹<span id="rupee-balance">0.00</span></p>
-                <p style="font-size:11px;color:#94a3b8;margin:6px 0 10px;line-height:1.5;">Tournament prizes yaha aate hain. <b style="color:#cbd5e1;">UPI par withdraw</b> kar sakte ho, ya entry fee me bhi use kar sakte ho.</p>
+                <p style="font-size:11px;color:#94a3b8;margin:6px 0 10px;line-height:1.5;">Tournament prizes are credited here. You can <b style="color:#cbd5e1;">withdraw to UPI</b> or use it to pay entry fees.</p>
                 <button class="btn" onclick="goToRupeeWithdraw()" style="background:linear-gradient(135deg,#16a34a,#15803d);font-weight:700;">💸 Withdraw ₹</button>
             </div>
         </div>
@@ -2565,7 +2565,7 @@
 
     <!-- Cache-bust query param: bump v=N every time you deploy a change -->
     <script src="config.js?v=4"></script>
-    <script src="script.js?v=23"></script>
+    <script src="script.js?v=24"></script>
 
     <!-- All profile patches (mining dots, premium lock, ads count, tournaments)
          are handled directly in script.js — no inline patch needed. -->
@@ -2578,29 +2578,28 @@
       <h3 style="margin:0;font-size:16px;color:#60a5fa;">➕ Add Balance — Entry Wallet</h3>
       <span onclick="closeAddBalance()" style="cursor:pointer;font-size:20px;color:#94a3b8;padding:0 6px;">✕</span>
     </div>
-    <p style="font-size:11px;color:#94a3b8;margin:0 0 10px;line-height:1.5;">Is wallet ka paisa sirf <b style="color:#cbd5e1;">tournament entry fee</b> ke liye hai — withdraw nahi hota. Min ₹10, Max ₹5000.</p>
+    <p style="font-size:11px;color:#94a3b8;margin:0 0 10px;line-height:1.5;">Money added here can be used for <b style="color:#cbd5e1;">tournament entry fees</b> only — it cannot be withdrawn. Min ₹10, Max ₹30 per request.</p>
 
-    <p style="font-size:11px;color:#94a3b8;margin:0 0 6px;font-weight:700;">1) Amount chuno</p>
+    <p style="font-size:11px;color:#94a3b8;margin:0 0 6px;font-weight:700;">1) Choose an amount</p>
     <div style="display:flex;gap:6px;margin-bottom:8px;">
-      <button class="btn" onclick="setDepositAmt(20)"  style="flex:1;padding:8px 0;font-size:12px;">₹20</button>
-      <button class="btn" onclick="setDepositAmt(50)"  style="flex:1;padding:8px 0;font-size:12px;">₹50</button>
-      <button class="btn" onclick="setDepositAmt(100)" style="flex:1;padding:8px 0;font-size:12px;">₹100</button>
-      <button class="btn" onclick="setDepositAmt(200)" style="flex:1;padding:8px 0;font-size:12px;">₹200</button>
+      <button class="btn" onclick="setDepositAmt(10)" style="flex:1;padding:8px 0;font-size:12px;">₹10</button>
+      <button class="btn" onclick="setDepositAmt(20)" style="flex:1;padding:8px 0;font-size:12px;">₹20</button>
+      <button class="btn" onclick="setDepositAmt(30)" style="flex:1;padding:8px 0;font-size:12px;">₹30</button>
     </div>
-    <input id="dep-amount" type="number" inputmode="decimal" min="10" max="5000" placeholder="Ya apna amount likho (₹)" style="margin-bottom:12px;">
+    <input id="dep-amount" type="number" inputmode="decimal" min="10" max="30" placeholder="Or enter your own amount (₹10–₹30)" style="margin-bottom:12px;">
 
-    <p style="font-size:11px;color:#94a3b8;margin:0 0 6px;font-weight:700;">2) Is UPI par exact amount pay karo</p>
+    <p style="font-size:11px;color:#94a3b8;margin:0 0 6px;font-weight:700;">2) Pay the exact amount to this UPI ID</p>
     <div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:12px;padding:10px;text-align:center;margin-bottom:12px;">
       <div id="dep-qr-wrap" style="display:none;margin-bottom:8px;"><img id="dep-qr-img" alt="QR" style="width:170px;height:170px;border-radius:10px;background:#fff;object-fit:contain;"></div>
       <p id="dep-upi" style="font-size:15px;font-weight:800;color:#e2e8f0;margin:0 0 6px;">—</p>
       <button class="btn" onclick="copyDepositUpi()" style="padding:7px 14px;font-size:12px;width:auto;">📋 Copy UPI ID</button>
     </div>
 
-    <p style="font-size:11px;color:#94a3b8;margin:0 0 6px;font-weight:700;">3) Payment ke baad UTR / Transaction ID likho</p>
-    <input id="dep-utr" type="text" maxlength="25" placeholder="12 digit UTR (UPI app ki payment details me)" style="margin-bottom:10px;text-transform:uppercase;">
+    <p style="font-size:11px;color:#94a3b8;margin:0 0 6px;font-weight:700;">3) After paying, enter the UTR / Transaction ID</p>
+    <input id="dep-utr" type="text" maxlength="25" placeholder="12-digit UTR (see your UPI app payment details)" style="margin-bottom:10px;text-transform:uppercase;">
     <button id="dep-submit" class="btn" onclick="submitDeposit()" style="background:linear-gradient(135deg,#2563eb,#1d4ed8);font-weight:700;">Submit Request</button>
     <p id="dep-msg" style="font-size:12px;margin:10px 0 0;text-align:center;min-height:16px;"></p>
-    <p style="font-size:10px;color:#64748b;margin:8px 0 0;line-height:1.5;">⚠️ Galat UTR ya bina payment ke request bhejne par request reject hogi aur baar-baar karne par account block ho sakta hai. Verify hone me 10–30 min lagte hain.</p>
+    <p style="font-size:10px;color:#64748b;margin:8px 0 0;line-height:1.5;">⚠️ Requests with a wrong UTR or without payment will be rejected, and repeated attempts may get your account blocked. Verification takes 10–30 minutes.</p>
 
     <p style="font-size:11px;color:#94a3b8;margin:14px 0 6px;font-weight:700;">Recent requests</p>
     <div id="dep-history" style="font-size:12px;color:#cbd5e1;"></div>
