@@ -5691,7 +5691,7 @@ def _tournament_register_impl():
                 if entry_fee_r > 0: have.append(f"₹{bal_r:g} ({wallet_name})")
                 return jsonify({
                     "status":  "error",
-                    "message": f"Insufficient balance! Entry fee {' + '.join(need)} hai, aapke paas {' + '.join(have)} hai.",
+                    "message": f"Insufficient balance! The entry fee is {' + '.join(need)} and you have {' + '.join(have)}.",
                 }), 400
             fee_deducted   = entry_fee
             fee_deducted_r = entry_fee_r
@@ -6455,7 +6455,7 @@ def reminders_toggle_command(message):
 # ADD BALANCE (Entry Wallet) — user UPI se pay karke UTR bhejta hai, admin approve karta hai
 # ============================================================
 DEPOSIT_MIN = 10.0
-DEPOSIT_MAX = 5000.0
+DEPOSIT_MAX = 30.0
 
 
 @app.route("/deposit/request", methods=["POST"])
@@ -6469,12 +6469,12 @@ def deposit_request():
     if user_id <= 0 or not math.isfinite(amount):
         return jsonify({"status": "error", "message": "Invalid request."}), 400
     if amount < DEPOSIT_MIN or amount > DEPOSIT_MAX:
-        return jsonify({"status": "error", "message": f"Amount ₹{DEPOSIT_MIN:g} se ₹{DEPOSIT_MAX:g} ke beech hona chahiye."}), 400
+        return jsonify({"status": "error", "message": f"Amount must be between ₹{DEPOSIT_MIN:g} and ₹{DEPOSIT_MAX:g}."}), 400
     utr = re.sub(r"\s+", "", str(data.get("utr", ""))).upper()
     if not re.fullmatch(r"[A-Z0-9]{10,25}", utr):
-        return jsonify({"status": "error", "message": "UTR / Transaction ID galat hai (12 digit ka hona chahiye)."}), 400
+        return jsonify({"status": "error", "message": "Invalid UTR / Transaction ID (it should be a 12-digit number)."}), 400
     if is_rate_limited(f"deposit_{user_id}", 15):
-        return jsonify({"status": "error", "message": "Thoda wait karke dobara try karo."}), 429
+        return jsonify({"status": "error", "message": "Please wait a moment and try again."}), 429
     user = users_col.find_one({"user_id": user_id}, {"blocked": 1, "username": 1, "first_name": 1})
     if not user:
         return jsonify({"status": "error", "message": "User not found."}), 404
@@ -6482,7 +6482,7 @@ def deposit_request():
         return jsonify({"status": "error", "message": "Account blocked."}), 403
     # Ek time par ek hi pending request (spam rokne ke liye)
     if deposit_requests_col.count_documents({"user_id": user_id, "status": "pending"}) >= 1:
-        return jsonify({"status": "error", "message": "Aapki ek request pehle se pending hai. Approve/reject hone ka wait karo."}), 400
+        return jsonify({"status": "error", "message": "You already have a pending request. Please wait until it is approved or rejected."}), 400
     req_id = f"dep_{int(time.time())}_{secrets.token_hex(3)}"
     try:
         deposit_requests_col.insert_one({
@@ -6490,10 +6490,10 @@ def deposit_request():
             "status": "pending", "created_at": datetime.utcnow(),
         })
     except pymongo.errors.DuplicateKeyError:
-        return jsonify({"status": "error", "message": "Ye UTR pehle use ho chuka hai."}), 400
+        return jsonify({"status": "error", "message": "This UTR has already been used."}), 400
     except Exception as exc:
         logger.error("deposit insert failed: %s", exc)
-        return jsonify({"status": "error", "message": "Server error. Dobara try karo."}), 500
+        return jsonify({"status": "error", "message": "Server error. Please try again."}), 500
     try:
         kb = types.InlineKeyboardMarkup(row_width=2)
         kb.add(
@@ -6508,7 +6508,7 @@ def deposit_request():
         )
     except Exception as exc:
         logger.warning("deposit admin notify failed: %s", exc)
-    return jsonify({"status": "success", "message": "Request bhej di gayi! Verify hone ke baad Entry Wallet me ₹ add ho jayega (10–30 min)."})
+    return jsonify({"status": "success", "message": "Request sent! Once verified, the amount will be added to your Entry Wallet (10–30 min)."})
 
 
 @app.route("/deposit/history/<int:user_id>", methods=["GET"])
@@ -6542,12 +6542,12 @@ def deposit_decision_callback(call):
             return bot.answer_callback_query(call.id, "User DB me nahi mila.", show_alert=True)
         _invalidate_user_cache(uid)
         try:
-            bot.send_message(uid, f"✅ *₹{amount:g} added* to your Entry Wallet!\n\nAb aap paid tournaments me register kar sakte ho.", parse_mode="Markdown")
+            bot.send_message(uid, f"✅ *₹{amount:g} added* to your Entry Wallet!\n\nYou can now register for paid tournaments.", parse_mode="Markdown")
         except Exception:
             pass
     else:
         try:
-            bot.send_message(uid, f"❌ Aapki ₹{amount:g} ki Add Balance request reject ho gayi (payment verify nahi hui). Galti ho to support se baat karo.")
+            bot.send_message(uid, f"❌ Your ₹{amount:g} Add Balance request was rejected (payment could not be verified). If this is a mistake, please contact support.")
         except Exception:
             pass
     try:
@@ -10700,7 +10700,7 @@ def cmd_add_rupees(message):
         return bot.reply_to(message, f"❌ User {target_id} database me nahi mila.")
     _invalidate_user_cache(target_id)
     try:
-        bot.send_message(target_id, f"🎟️ *₹{amount:.2f} added* to your Entry Wallet!\n\nIse tournament entry fee ke liye use kar sakte ho (withdraw nahi hota).", parse_mode="Markdown")
+        bot.send_message(target_id, f"🎟️ *₹{amount:.2f} added* to your Entry Wallet!\n\nYou can use it for tournament entry fees (it cannot be withdrawn).", parse_mode="Markdown")
     except Exception:
         pass
     bot.reply_to(message, f"✅ ₹{amount:.2f} → user {target_id} ke *Entry Wallet* me add.", parse_mode="Markdown")
