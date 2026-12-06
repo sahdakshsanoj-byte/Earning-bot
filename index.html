@@ -1722,6 +1722,7 @@
             <div id="wallet-panel-entry">
                 <p style="font-size:30px;font-weight:800;color:#60a5fa;margin:0;">₹<span id="entry-wallet-balance">0.00</span></p>
                 <p style="font-size:11px;color:#94a3b8;margin:6px 0 0;line-height:1.5;">Sirf <b style="color:#cbd5e1;">tournament entry fee</b> ke liye. Is wallet se withdrawal nahi hota.</p>
+                <button class="btn" onclick="openAddBalance()" style="margin-top:10px;background:linear-gradient(135deg,#2563eb,#1d4ed8);font-weight:700;">➕ Add Balance</button>
             </div>
             <div id="wallet-panel-win" style="display:none;">
                 <p style="font-size:30px;font-weight:800;color:#4ade80;margin:0;">₹<span id="rupee-balance">0.00</span></p>
@@ -2564,10 +2565,46 @@
 
     <!-- Cache-bust query param: bump v=N every time you deploy a change -->
     <script src="config.js?v=4"></script>
-    <script src="script.js?v=22"></script>
+    <script src="script.js?v=23"></script>
 
     <!-- All profile patches (mining dots, premium lock, ads count, tournaments)
          are handled directly in script.js — no inline patch needed. -->
 
+
+<!-- Add Balance (Entry Wallet) modal -->
+<div id="addbal-modal" style="display:none;position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.78);overflow-y:auto;padding:16px;">
+  <div style="max-width:420px;margin:20px auto;background:#0f172a;border:1px solid rgba(96,165,250,0.35);border-radius:18px;padding:18px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <h3 style="margin:0;font-size:16px;color:#60a5fa;">➕ Add Balance — Entry Wallet</h3>
+      <span onclick="closeAddBalance()" style="cursor:pointer;font-size:20px;color:#94a3b8;padding:0 6px;">✕</span>
+    </div>
+    <p style="font-size:11px;color:#94a3b8;margin:0 0 10px;line-height:1.5;">Is wallet ka paisa sirf <b style="color:#cbd5e1;">tournament entry fee</b> ke liye hai — withdraw nahi hota. Min ₹10, Max ₹5000.</p>
+
+    <p style="font-size:11px;color:#94a3b8;margin:0 0 6px;font-weight:700;">1) Amount chuno</p>
+    <div style="display:flex;gap:6px;margin-bottom:8px;">
+      <button class="btn" onclick="setDepositAmt(20)"  style="flex:1;padding:8px 0;font-size:12px;">₹20</button>
+      <button class="btn" onclick="setDepositAmt(50)"  style="flex:1;padding:8px 0;font-size:12px;">₹50</button>
+      <button class="btn" onclick="setDepositAmt(100)" style="flex:1;padding:8px 0;font-size:12px;">₹100</button>
+      <button class="btn" onclick="setDepositAmt(200)" style="flex:1;padding:8px 0;font-size:12px;">₹200</button>
+    </div>
+    <input id="dep-amount" type="number" inputmode="decimal" min="10" max="5000" placeholder="Ya apna amount likho (₹)" style="margin-bottom:12px;">
+
+    <p style="font-size:11px;color:#94a3b8;margin:0 0 6px;font-weight:700;">2) Is UPI par exact amount pay karo</p>
+    <div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:12px;padding:10px;text-align:center;margin-bottom:12px;">
+      <div id="dep-qr-wrap" style="display:none;margin-bottom:8px;"><img id="dep-qr-img" alt="QR" style="width:170px;height:170px;border-radius:10px;background:#fff;object-fit:contain;"></div>
+      <p id="dep-upi" style="font-size:15px;font-weight:800;color:#e2e8f0;margin:0 0 6px;">—</p>
+      <button class="btn" onclick="copyDepositUpi()" style="padding:7px 14px;font-size:12px;width:auto;">📋 Copy UPI ID</button>
+    </div>
+
+    <p style="font-size:11px;color:#94a3b8;margin:0 0 6px;font-weight:700;">3) Payment ke baad UTR / Transaction ID likho</p>
+    <input id="dep-utr" type="text" maxlength="25" placeholder="12 digit UTR (UPI app ki payment details me)" style="margin-bottom:10px;text-transform:uppercase;">
+    <button id="dep-submit" class="btn" onclick="submitDeposit()" style="background:linear-gradient(135deg,#2563eb,#1d4ed8);font-weight:700;">Submit Request</button>
+    <p id="dep-msg" style="font-size:12px;margin:10px 0 0;text-align:center;min-height:16px;"></p>
+    <p style="font-size:10px;color:#64748b;margin:8px 0 0;line-height:1.5;">⚠️ Galat UTR ya bina payment ke request bhejne par request reject hogi aur baar-baar karne par account block ho sakta hai. Verify hone me 10–30 min lagte hain.</p>
+
+    <p style="font-size:11px;color:#94a3b8;margin:14px 0 6px;font-weight:700;">Recent requests</p>
+    <div id="dep-history" style="font-size:12px;color:#cbd5e1;"></div>
+  </div>
+</div>
 </body>
 </html>
