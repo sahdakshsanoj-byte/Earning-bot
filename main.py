@@ -126,6 +126,7 @@ try:
     referral_commissions_col      = db["referral_commissions"]
     vip_tasks_col                 = db["vip_tasks"]        # VIP-only tasks (new)
     rupee_withdrawals_col         = db["rupee_withdrawals"]  # Rupee withdrawals
+    deposit_requests_col          = db["deposit_requests"]   # Add Balance (Entry Wallet) requests
     tournaments_col               = db["tournaments"]
     tournament_registrations_col  = db["tournament_registrations"]
     tournament_winners_col        = db["tournament_winners"]
@@ -164,6 +165,9 @@ try:
         vip_tasks_col.create_index("task_id", unique=True, **_idx_opts)   # VIP tasks index
         rupee_withdrawals_col.create_index("user_id", **_idx_opts)
         rupee_withdrawals_col.create_index("status", **_idx_opts)
+        deposit_requests_col.create_index("utr", unique=True)   # ek UTR sirf ek baar
+        deposit_requests_col.create_index("req_id", unique=True)
+        deposit_requests_col.create_index([("user_id", 1), ("status", 1)])
         # Tournament indexes
         tournaments_col.create_index("active", **_idx_opts)
         tournaments_col.create_index("status", **_idx_opts)
@@ -6448,6 +6452,131 @@ def reminders_toggle_command(message):
 
 
 # ============================================================
+# ADD BALANCE (Entry Wallet) — user UPI se pay karke UTR bhejta hai, admin approve karta hai
+# ============================================================
+DEPOSIT_MIN = 10.0
+DEPOSIT_MAX = 5000.0
+
+
+@app.route("/deposit/request", methods=["POST"])
+def deposit_request():
+    data = request.get_json(silent=True) or {}
+    try:
+        user_id = int(data.get("user_id", 0))
+        amount  = round(float(data.get("amount", 0)), 2)
+    except (TypeError, ValueError):
+        return jsonify({"status": "error", "message": "Invalid amount."}), 400
+    if user_id <= 0 or not math.isfinite(amount):
+        return jsonify({"status": "error", "message": "Invalid request."}), 400
+    if amount < DEPOSIT_MIN or amount > DEPOSIT_MAX:
+        return jsonify({"status": "error", "message": f"Amount ₹{DEPOSIT_MIN:g} se ₹{DEPOSIT_MAX:g} ke beech hona chahiye."}), 400
+    utr = re.sub(r"\s+", "", str(data.get("utr", ""))).upper()
+    if not re.fullmatch(r"[A-Z0-9]{10,25}", utr):
+        return jsonify({"status": "error", "message": "UTR / Transaction ID galat hai (12 digit ka hona chahiye)."}), 400
+    if is_rate_limited(f"deposit_{user_id}", 15):
+        return jsonify({"status": "error", "message": "Thoda wait karke dobara try karo."}), 429
+    user = users_col.find_one({"user_id": user_id}, {"blocked": 1, "username": 1, "first_name": 1})
+    if not user:
+        return jsonify({"status": "error", "message": "User not found."}), 404
+    if user.get("blocked"):
+        return jsonify({"status": "error", "message": "Account blocked."}), 403
+    # Ek time par ek hi pending request (spam rokne ke liye)
+    if deposit_requests_col.count_documents({"user_id": user_id, "status": "pending"}) >= 1:
+        return jsonify({"status": "error", "message": "Aapki ek request pehle se pending hai. Approve/reject hone ka wait karo."}), 400
+    req_id = f"dep_{int(time.time())}_{secrets.token_hex(3)}"
+    try:
+        deposit_requests_col.insert_one({
+            "req_id": req_id, "user_id": user_id, "amount": amount, "utr": utr,
+            "status": "pending", "created_at": datetime.utcnow(),
+        })
+    except pymongo.errors.DuplicateKeyError:
+        return jsonify({"status": "error", "message": "Ye UTR pehle use ho chuka hai."}), 400
+    except Exception as exc:
+        logger.error("deposit insert failed: %s", exc)
+        return jsonify({"status": "error", "message": "Server error. Dobara try karo."}), 500
+    try:
+        kb = types.InlineKeyboardMarkup(row_width=2)
+        kb.add(
+            types.InlineKeyboardButton("✅ Approve", callback_data=f"dep_ok_{req_id}"),
+            types.InlineKeyboardButton("❌ Reject",  callback_data=f"dep_no_{req_id}"),
+        )
+        bot.send_message(
+            ADMIN_ID,
+            f"💳 *Add Balance Request*\n\n👤 User: `{user_id}` ({md_safe(user.get('username') or user.get('first_name') or 'N/A')})\n"
+            f"💰 Amount: *₹{amount:g}*\n🧾 UTR: `{utr}`\n\nBank/UPI app me ye payment check karke Approve karo.",
+            parse_mode="Markdown", reply_markup=kb,
+        )
+    except Exception as exc:
+        logger.warning("deposit admin notify failed: %s", exc)
+    return jsonify({"status": "success", "message": "Request bhej di gayi! Verify hone ke baad Entry Wallet me ₹ add ho jayega (10–30 min)."})
+
+
+@app.route("/deposit/history/<int:user_id>", methods=["GET"])
+def deposit_history(user_id):
+    rows = []
+    for d in deposit_requests_col.find({"user_id": user_id}, {"_id": 0, "amount": 1, "status": 1, "created_at": 1, "utr": 1}).sort("created_at", -1).limit(5):
+        rows.append({"amount": d.get("amount", 0), "status": d.get("status", ""), "utr": d.get("utr", ""),
+                     "date": _fmt_ist(d.get("created_at"), "%d %b, %I:%M %p") if d.get("created_at") else ""})
+    return jsonify({"status": "success", "history": rows})
+
+
+@bot.callback_query_handler(func=lambda call: (call.data or "").startswith(("dep_ok_", "dep_no_")))
+def deposit_decision_callback(call):
+    if int(call.from_user.id) != ADMIN_ID:
+        return bot.answer_callback_query(call.id, "Not allowed.")
+    approve = call.data.startswith("dep_ok_")
+    req_id  = call.data[7:]
+    # Atomic claim: sirf ek baar approve/reject (double-tap par double credit nahi)
+    claimed = deposit_requests_col.find_one_and_update(
+        {"req_id": req_id, "status": "pending"},
+        {"$set": {"status": "approved" if approve else "rejected", "decided_at": datetime.utcnow()}},
+        return_document=False,
+    )
+    if not claimed:
+        return bot.answer_callback_query(call.id, "Ye request pehle hi process ho chuki hai.", show_alert=True)
+    uid, amount = claimed["user_id"], float(claimed.get("amount", 0))
+    if approve:
+        res = users_col.update_one({"user_id": uid}, {"$inc": {"entry_wallet": amount}})
+        if res.matched_count == 0:
+            deposit_requests_col.update_one({"req_id": req_id}, {"$set": {"status": "pending"}})
+            return bot.answer_callback_query(call.id, "User DB me nahi mila.", show_alert=True)
+        _invalidate_user_cache(uid)
+        try:
+            bot.send_message(uid, f"✅ *₹{amount:g} added* to your Entry Wallet!\n\nAb aap paid tournaments me register kar sakte ho.", parse_mode="Markdown")
+        except Exception:
+            pass
+    else:
+        try:
+            bot.send_message(uid, f"❌ Aapki ₹{amount:g} ki Add Balance request reject ho gayi (payment verify nahi hui). Galti ho to support se baat karo.")
+        except Exception:
+            pass
+    try:
+        bot.edit_message_text(
+            f"{'✅ APPROVED' if approve else '❌ REJECTED'} — ₹{amount:g} • user `{uid}` • UTR `{claimed.get('utr','')}`",
+            call.message.chat.id, call.message.message_id, parse_mode="Markdown",
+        )
+    except Exception:
+        pass
+    bot.answer_callback_query(call.id, "Done")
+    logger.info("Deposit %s: req=%s user=%s amount=%s", "approved" if approve else "rejected", req_id, uid, amount)
+
+
+@bot.message_handler(commands=["deposits"])
+def cmd_deposits(message):
+    """Admin: pending Add Balance requests ki list (button wale message kho jaye to)."""
+    if int(message.from_user.id) != ADMIN_ID:
+        return
+    rows = list(deposit_requests_col.find({"status": "pending"}).sort("created_at", 1).limit(10))
+    if not rows:
+        return bot.reply_to(message, "✅ Koi pending Add Balance request nahi.")
+    for d in rows:
+        kb = types.InlineKeyboardMarkup(row_width=2)
+        kb.add(types.InlineKeyboardButton("✅ Approve", callback_data=f"dep_ok_{d['req_id']}"),
+               types.InlineKeyboardButton("❌ Reject",  callback_data=f"dep_no_{d['req_id']}"))
+        bot.send_message(message.chat.id, f"💳 User `{d['user_id']}` • ₹{d['amount']:g} • UTR `{d['utr']}`", parse_mode="Markdown", reply_markup=kb)
+
+
+# ============================================================
 # BOT COMMANDS
 # ============================================================
 
@@ -6991,6 +7120,7 @@ def admin_panel_command(message):
         "\U0001f4b0 *Coins & Rupees*\n"
         "\u2022 /addcoins `<user_id> <amount>` \u2014 Add coins\n"
         "\u2022 /addrupees `<user_id> <amount>` \u2014 🎟️ *Entry Wallet* me add (sirf tournament fee, withdraw nahi)\n"
+        "\u2022 /deposits \u2014 Pending *Add Balance* requests (Approve/Reject buttons)\n"
         "\u2022 /addwinnings `<user_id> <amount>` \u2014 🏆 *Winnings Wallet* me add (UPI withdraw)\n"
         "\u2022 /payprize `<tid> <user_id> <₹>` \u2014 Tournament prize (Winnings Wallet)\n"
         "\u2022 /setentryfee `<tid> <₹> [coins]` \u2014 Tournament entry fee\n"
