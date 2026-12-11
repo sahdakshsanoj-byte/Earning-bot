@@ -1408,6 +1408,75 @@ def telegram_auth_guard():
     }), 401
 
 
+# ============================================================
+# AD PROOF — coin claims se pehle server-side "ad dekha" ka saboot
+# ============================================================
+# Client requireAdWatch() se pehle /ad_gate_token/<uid> se ek single-use ticket leta hai, phir ad dikhata hai,
+# aur claim request ke saath X-Ad-Token bhejta hai. Server ticket tabhi maanta hai jab: user wahi ho, ticket
+# expire na hua ho, kam se kam AD_GATE_MIN_SECONDS beet chuke hon (ad ke bina turant claim nahi), aur ek hi baar use ho.
+# Band karne ke liye Render env me AD_PROOF_ENFORCE=0 (jaise Monetag down ho aur claims chalane hon).
+AD_PROOF_ENFORCE    = (os.getenv("AD_PROOF_ENFORCE") or "1").strip() not in ("0", "false", "off", "no")
+AD_GATE_MIN_SECONDS = 5
+AD_GATE_TTL_SECONDS = 600
+_AD_GATED_PREFIXES  = ("/claim_daily/", "/do_spin/", "/claim_vip_task", "/bomb_box_start/",
+                       "/verify_task", "/claim_channel", "/claim_allcomplete_bonus/")
+
+
+@app.route("/ad_gate_token/<int:user_id>", methods=["POST"])
+def ad_gate_token_api(user_id: int):
+    if user_id <= 0:
+        return jsonify({"status": "error", "message": "Invalid user ID."}), 400
+    if is_rate_limited(f"adgate_{user_id}", 3):
+        return jsonify({"status": "error", "message": "Please wait a moment."}), 429
+    try:
+        u = users_col.find_one({"user_id": user_id}, {"blocked": 1})
+        if not u:
+            return jsonify({"status": "error", "message": "User not found."}), 404
+        if u.get("blocked"):
+            return jsonify({"status": "error", "message": "Your account has been blocked."}), 403
+        ad_reward_tokens_col.delete_many({"user_id": user_id, "source": "gate_ad"})   # ek waqt me ek hi ticket
+        raw = secrets.token_urlsafe(32)
+        now = datetime.utcnow()
+        ad_reward_tokens_col.insert_one({
+            "_id": hashlib.sha256(raw.encode()).hexdigest(), "user_id": user_id, "source": "gate_ad",
+            "created_at": now, "expires_at": now + timedelta(seconds=AD_GATE_TTL_SECONDS),
+        })
+        return jsonify({"status": "success", "token": raw})
+    except Exception as exc:
+        logger.error("ad_gate_token error for %s: %s", user_id, exc)
+        return jsonify({"status": "error", "message": "Server error."}), 500
+
+
+@app.before_request
+def ad_proof_guard():
+    if not AD_PROOF_ENFORCE or request.method != "POST":
+        return None
+    path = request.path
+    if not path.startswith(_AD_GATED_PREFIXES):
+        return None
+    uid = _claimed_user_id()
+    if not uid or uid <= 0:
+        return None          # user_id hi nahi — endpoint khud reject karega
+    raw = (request.headers.get("X-Ad-Token") or "").strip()
+    ok = False
+    if raw:
+        now = datetime.utcnow()
+        try:
+            ok = ad_reward_tokens_col.find_one_and_delete({
+                "_id": hashlib.sha256(raw.encode()).hexdigest(),
+                "user_id": uid, "source": "gate_ad",
+                "expires_at": {"$gt": now},
+                "created_at": {"$lte": now - timedelta(seconds=AD_GATE_MIN_SECONDS)},
+            }) is not None
+        except Exception as exc:
+            logger.error("ad_proof_guard DB error: %s", exc)
+            return None      # DB error par legit users ko mat roko
+    if ok:
+        return None
+    logger.warning("AD-PROOF: blocked %s user=%s token=%s", path, uid, "yes" if raw else "none")
+    return jsonify({"status": "error", "message": "Ad not completed. Please watch the full ad to claim."}), 403
+
+
 @app.after_request
 def add_security_headers(response):
     response.headers["X-Frame-Options"]        = "DENY"
@@ -5446,10 +5515,10 @@ def _format_tournament(t, include_registrations=True):
         t["registered_count"] = reg_count
         t["slots_remaining"]  = max(0, t["max_slots"] - reg_count)
 
-    # Room credentials sirf match_live mein expose karo
-    if t.get("status") != "match_live":
-        t.pop("room_id",       None)
-        t.pop("room_password", None)
+    # SECURITY: room credentials public tournament API se KABHI nahi jaate.
+    # Ye sirf /tournament/<tid>/rounds se milte hain — wo bhi sirf registered + verified user ko.
+    t.pop("room_id",       None)
+    t.pop("room_password", None)
 
     # BUG-FREE ADD-ON: expose match_time as ISO 8601 (UTC) separately, since the
     # generic human-readable format below isn't reliably parseable in JS. Powers
@@ -5794,12 +5863,17 @@ def tournament_rounds_api(tid: str):
             if r.get("status") != "live" or not is_registered:
                 r.pop("room_id",       None)
                 r.pop("room_password", None)
+        # Tournament-level (global) room — sirf match_live + registered user ko
+        room = None
+        if is_registered and t.get("status") == "match_live" and t.get("room_id"):
+            room = {"room_id": t.get("room_id"), "room_password": t.get("room_password", "")}
         return jsonify({
             "status":        "success",
             "tournament_id": tid,
             "total_rounds":  int(t.get("total_rounds", 1)),
             "current_round": int(t.get("current_round", 0)),
             "rounds":        rounds,
+            "room":          room,
         })
     except Exception as exc:
         logger.error("tournament_rounds_api error for %s: %s", tid, exc)
