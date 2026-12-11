@@ -71,6 +71,20 @@ if (typeof CONFIG === 'undefined') {
                 init.headers = h;
             }
         } catch (_) { /* auth header best-effort; backend decide karega */ }
+        // Ad-proof ticket: sirf coin-claim endpoints ke saath bhejo, response aane par hata do
+        let _gated = false;
+        try {
+            const url2 = typeof input === 'string' ? input : ((input && input.url) || '');
+            const p = url2.replace(String(CONFIG.API_BASE_URL || ''), '');
+            if (window._adGateToken && /^\/(claim_daily|do_spin|claim_vip_task|bomb_box_start|verify_task|claim_channel|claim_allcomplete_bonus)/.test(p)) {
+                init = init ? { ...init } : {};
+                const h2 = new Headers(init.headers || {});
+                h2.set('X-Ad-Token', window._adGateToken);
+                init.headers = h2;
+                _gated = true;
+            }
+        } catch (_) {}
+        if (_gated) return _origFetch(input, init).then(r => { window._adGateToken = null; return r; });
         return _origFetch(input, init);
     };
 })();
@@ -2611,12 +2625,24 @@ async function claimAllBonus() {
 // ============================================================
 async function requireAdWatch() {
     window._lastAdErr = '';
+    window._adGateToken = null;
     if (!CONFIG.CLAIM_AD_ENABLED) return;
     const zoneId = getMonetagZoneId();
     if (!zoneId) { window._lastAdErr = 'zone_id_missing'; throw new Error('ad_config_missing'); }
     try { await loadMonetagSdk(); } catch (e) { window._lastAdErr = 'sdk_load_failed'; throw new Error('ad_sdk_failed'); }
     const showMonetagAd = getMonetagShowFunction();
     if (!showMonetagAd) { window._lastAdErr = 'show_fn_missing'; throw new Error('ad_function_missing'); }
+    // Ad dikhane SE PEHLE server se single-use ticket lo (server-side saboot ke liye)
+    let gateToken = null;
+    try {
+        const gr = await fetchWithRetry(`${CONFIG.API_BASE_URL}/ad_gate_token/${userId}`, { method: 'POST' });
+        const gd = await gr.json();
+        if (gd.status === 'success' && gd.token) gateToken = gd.token;
+        else { window._lastAdErr = 'gate_token:' + String(gd.message || 'denied').slice(0, 40); throw new Error('ad_gate_denied'); }
+    } catch (e) {
+        if (!window._lastAdErr) window._lastAdErr = 'gate_token_failed';
+        throw (e && e.message === 'ad_gate_denied' ? e : new Error('ad_gate_failed'));
+    }
     let result;
     try {
         result = await showMonetagAd({ ymid: String(userId), requestVar: 'claim_gate' });
@@ -2630,6 +2656,8 @@ async function requireAdWatch() {
         window._lastAdErr = 'not_valued:' + String(result?.reward_event_type || 'none');
         throw new Error('ad_skipped');
     }
+    // Ad poora dekha — ab server ticket ka time check karega (ticket ad dikhane se pehle liya gaya tha)
+    window._adGateToken = gateToken;
 }
 
 // 10-second cooldown after ad — shows countdown on button
@@ -4420,8 +4448,9 @@ function _renderTournament(t, winners, roundsData) {
 
         // Determine current round room credentials
         // Priority: current live round > global tournament room
-        let roomId   = t.room_id       || null;
-        let roomPass = t.room_password || null;
+        // Room credentials ab sirf rounds API se aate hain (registered users ko) — public tournament data me nahi
+        let roomId   = (roundsData && roundsData.room && roundsData.room.room_id)       || null;
+        let roomPass = (roundsData && roundsData.room && roundsData.room.room_password) || null;
         let currentRoundNo   = t.current_round || 1;
         let totalRoundsCount = t.total_rounds  || 1;
 
